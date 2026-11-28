@@ -60,6 +60,16 @@ select:focus { outline: none; border-color: #004B5C; box-shadow: 0 0 0 3px rgba(
 .btn-secondary:hover { background: #004B5C; color: #fff; }
 .btn-accent { background: #FFB432; color: #1a1a1a; }
 .btn-accent:hover { background: #e6a02d; }
+.choice-panel { background: #fff; border: 2px solid #004B5C; border-radius: 12px; padding: 18px 22px; margin-bottom: 20px; }
+.choice-panel h3 { font-family: 'DM Serif Text', serif; font-weight: 400; font-size: 1.1rem; color: #004B5C; margin-bottom: 6px; }
+.choice-panel p { font-size: 0.86rem; color: #444; margin-bottom: 12px; }
+.choice-panel .persist-row .btn { font-size: 0.82rem; padding: 8px 16px; }
+.assess-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 0.8rem; color: #555; background: #e8f4f7; border-radius: 8px; padding: 8px 14px; margin-bottom: 14px; }
+.assess-meta strong { color: #004B5C; }
+.assess-meta .btn { font-size: 0.75rem; padding: 4px 12px; margin-left: auto; }
+.dash-compare { font-size: 0.8rem; color: #444; margin-top: 10px; }
+.dash-compare .up { color: #1a7a3a; font-weight: 700; }
+.dash-compare .down { color: #a82828; font-weight: 700; }
 .next-level-info { font-size: 0.82rem; color: #730A2D; padding: 10px 16px; background: #fdf2f5; border: 1px solid #e8c0cc; border-radius: 8px; margin-bottom: 16px; display: none; }
 
 /* ── Section labels ── */
@@ -426,6 +436,9 @@ let showNextLevel = false;
 let allExpanded = false;
 let searchQuery = "";
 let snapshots = [];
+let startedAt = null;    // ISO date the current assessment was started (null = before this feature)
+let lastEdited = null;   // ISO date a score was last changed
+let pendingChoice = false; // showing the "new or continue?" panel
 
 // ═════ PERSISTENCE ═════
 function saveState() {
@@ -438,7 +451,9 @@ function saveState() {
       staffName: document.getElementById("staffName").value,
       assessMode: assessMode,
       managerMode: managerMode,
-      snapshots: snapshots
+      snapshots: snapshots,
+      startedAt: startedAt,
+      lastEdited: lastEdited
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     showSaveStatus();
@@ -458,6 +473,8 @@ function loadState() {
     if (data.assessMode) assessMode = data.assessMode;
     if (data.managerMode) managerMode = data.managerMode;
     if (data.snapshots) snapshots = data.snapshots;
+    if (data.startedAt) startedAt = data.startedAt;
+    if (data.lastEdited) lastEdited = data.lastEdited;
   } catch(e) { /* ignore */ }
 }
 
@@ -471,7 +488,7 @@ function saveSnapshot() {
   if (!name) return;
   snapshots.push({
     name: name,
-    date: new Date().toISOString().slice(0,10),
+    date: lastEdited || todayISO(),
     selfScores: JSON.parse(JSON.stringify(selfScores)),
     supScores: JSON.parse(JSON.stringify(supScores)),
     area: document.getElementById("area").value,
@@ -485,12 +502,14 @@ function saveSnapshot() {
 function loadSnapshot(idx) {
   var snap = snapshots[idx];
   if (!snap) return;
-  if (!confirm('Load snapshot "' + snap.name + '"? This will replace your current scores.')) return;
+  if (!confirm('Open "' + snap.name + '"? Your current scores will be kept under Saved Data first.')) return;
+  archiveCurrent("Auto-saved");
   selfScores = JSON.parse(JSON.stringify(snap.selfScores));
   supScores = snap.supScores ? JSON.parse(JSON.stringify(snap.supScores)) : {};
   if (snap.area) document.getElementById("area").value = snap.area;
   if (snap.level) document.getElementById("level").value = snap.level;
   if (snap.staffName) document.getElementById("staffName").value = snap.staffName;
+  startedAt = null; lastEdited = snap.date || null;
   saveState();
   render();
 }
@@ -500,6 +519,87 @@ function deleteSnapshot(idx) {
   snapshots.splice(idx, 1);
   saveState();
   render();
+}
+
+// ═════ ASSESSMENT ROUNDS ═════
+function todayISO() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function fmtDate(iso) {
+  if (!iso) return "";
+  var d = new Date(iso + "T00:00:00");
+  if (isNaN(d)) return iso;
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+function snapWhen(sn) { return sn && sn.date ? fmtDate(sn.date) : "earlier"; }
+function hasScores() { return Object.keys(selfScores).length > 0 || Object.keys(supScores).length > 0; }
+function sameScores(a, b) {
+  var ka = Object.keys(a || {}), kb = Object.keys(b || {});
+  if (ka.length !== kb.length) return false;
+  for (var i = 0; i < ka.length; i++) if (a[ka[i]] !== (b || {})[ka[i]]) return false;
+  return true;
+}
+function currentIsSaved() {
+  for (var i = 0; i < snapshots.length; i++) {
+    if (sameScores(snapshots[i].selfScores, selfScores) && sameScores(snapshots[i].supScores || {}, supScores)) return true;
+  }
+  return false;
+}
+function currentWhen() {
+  if (startedAt) return "started " + fmtDate(startedAt) + (lastEdited && lastEdited !== startedAt ? ", last changed " + fmtDate(lastEdited) : "");
+  if (lastEdited) return "last changed " + fmtDate(lastEdited);
+  return "from an earlier round";
+}
+// Keep the current scores as a snapshot (unless an identical one already exists).
+function archiveCurrent(reason) {
+  if (!hasScores() || currentIsSaved()) return;
+  var when = lastEdited || startedAt;
+  snapshots.push({
+    name: (reason || "Assessment") + (when ? " " + fmtDate(when) : " (earlier round)"),
+    date: when || "",
+    selfScores: JSON.parse(JSON.stringify(selfScores)),
+    supScores: JSON.parse(JSON.stringify(supScores)),
+    area: document.getElementById("area").value,
+    level: document.getElementById("level").value,
+    staffName: document.getElementById("staffName").value,
+    auto: true
+  });
+}
+function onAssessButton() {
+  if (assessMode) { assessMode = false; pendingChoice = false; saveState(); render(); return; }
+  if (hasScores()) { pendingChoice = true; render(); return; }
+  if (!startedAt) startedAt = todayISO();
+  assessMode = true; saveState(); render();
+}
+function continueAssessment() { pendingChoice = false; assessMode = true; saveState(); render(); }
+function startNewAssessment() {
+  archiveCurrent("Assessment");
+  selfScores = {}; supScores = {};
+  startedAt = todayISO(); lastEdited = null;
+  pendingChoice = false; assessMode = true;
+  saveState(); render();
+  var app = document.getElementById("app");
+  if (app && app.scrollIntoView) app.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function renderChoicePanel() {
+  if (!pendingChoice) return "";
+  return '<div class="choice-panel"><h3>You already have an assessment saved</h3><p>This browser has scores ' + esc(currentWhen()) + '. Start a fresh one to see how you have moved. Your old scores are kept under <strong>Saved Data</strong>, so you can open them or compare against them later.</p><div class="persist-row"><button class="btn btn-primary" onclick="startNewAssessment()">Start a new assessment</button><button class="btn btn-secondary" onclick="continueAssessment()">Continue the saved one</button><button class="btn btn-secondary" style="border-color:#ccc;color:#777" onclick="pendingChoice=false;render()">Cancel</button></div></div>';
+}
+function renderAssessMeta() {
+  if (!assessMode) return "";
+  var txt = hasScores() ? 'Current assessment <strong>' + esc(currentWhen()) + '</strong>' : 'New assessment <strong>started ' + fmtDate(startedAt || todayISO()) + '</strong>';
+  var btn = hasScores() ? '<button class="btn btn-secondary" onclick="if(confirm(\'Start a new assessment? Your current scores will be kept under Saved Data.\')){startNewAssessment()}">Start a new assessment</button>' : '';
+  return '<div class="assess-meta"><span>' + txt + '</span>' + btn + '</div>';
+}
+// Most recent snapshot for the same role area + level whose scores differ from the current ones.
+function previousSnapshot(area, level) {
+  var best = null;
+  for (var i = 0; i < snapshots.length; i++) {
+    var sn = snapshots[i];
+    if (sn.area !== area || sn.level !== level) continue;
+    if (!sn.selfScores || Object.keys(sn.selfScores).length === 0) continue;
+    if (sameScores(sn.selfScores, selfScores)) continue;
+    if (!best || String(sn.date) >= String(best.date)) best = sn;
+  }
+  return best;
 }
 
 // ═════ CSV EXPORT ═════
@@ -757,11 +857,12 @@ function renderCard(code, minScore, level) {
 }
 
 // ═════ SCORING ═════
-function setScore(code, score) { selfScores[code] = score; saveState(); render(); }
+function touch() { lastEdited = todayISO(); if (!startedAt) startedAt = lastEdited; }
+function setScore(code, score) { selfScores[code] = score; touch(); saveState(); render(); }
 function clearScore(code) { delete selfScores[code]; saveState(); render(); }
-function setSupScore(code, score) { supScores[code] = score; saveState(); render(); }
+function setSupScore(code, score) { supScores[code] = score; touch(); saveState(); render(); }
 function clearSupScore(code) { delete supScores[code]; saveState(); render(); }
-function resetAllScores() { selfScores = {}; supScores = {}; saveState(); render(); }
+function resetAllScores() { selfScores = {}; supScores = {}; startedAt = todayISO(); lastEdited = null; saveState(); render(); }
 function toggleAllCards() {
   allExpanded = !allExpanded;
   document.querySelectorAll('.comp-card').forEach(function(card) {
@@ -801,7 +902,19 @@ function renderDashboard(area, level) {
     var pItems = topGaps.map(function(g) { var c = COMPS[g.code]; return '<div class="priority-item"><span class="priority-gap ' + (g.gap >= 2 ? 'gap-2' : '') + '">' + g.gap + ' level' + (g.gap>1?'s':'') + ' below</span> <span>' + g.code + ' ' + esc(c.name) + '</span></div>'; }).join("");
     prioritiesHTML = '<div class="dash-priorities"><h4>Top Development Priorities</h4>' + pItems + '</div>';
   }
-  return '<div class="dashboard active"><div class="dash-title">Self-Assessment Dashboard</div><div class="dash-stats"><div class="dash-stat stat-met"><div class="num">' + met + '</div><div class="lbl">At/Above Target</div></div><div class="dash-stat stat-below"><div class="num">' + below1 + '</div><div class="lbl">1 Below</div></div><div class="dash-stat stat-far"><div class="num">' + below2 + '</div><div class="lbl">2+ Below</div></div><div class="dash-stat stat-unscored"><div class="num">' + unscored + '</div><div class="lbl">Not Scored</div></div></div><div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div><div class="dash-hint">' + met + ' of ' + items.length + ' assessed competencies at or above target (' + pct + '%)</div>' + prioritiesHTML + '</div>';
+  var compareHTML = "";
+  var prev = previousSnapshot(area, level);
+  if (prev) {
+    var up = 0, down = 0, same = 0;
+    for (var k = 0; k < scored.length; k++) {
+      var was = prev.selfScores[scored[k].code];
+      if (was === undefined) continue;
+      var now = selfScores[scored[k].code];
+      if (now > was) up++; else if (now < was) down++; else same++;
+    }
+    if (up + down + same > 0) compareHTML = '<div class="dash-compare">Since your ' + esc(snapWhen(prev)) + ' assessment: <span class="up">' + up + ' up</span>, <span class="down">' + down + ' down</span>, ' + same + ' the same.</div>';
+  }
+  return '<div class="dashboard active"><div class="dash-title">Self-Assessment Dashboard</div><div class="dash-stats"><div class="dash-stat stat-met"><div class="num">' + met + '</div><div class="lbl">At/Above Target</div></div><div class="dash-stat stat-below"><div class="num">' + below1 + '</div><div class="lbl">1 Below</div></div><div class="dash-stat stat-far"><div class="num">' + below2 + '</div><div class="lbl">2+ Below</div></div><div class="dash-stat stat-unscored"><div class="num">' + unscored + '</div><div class="lbl">Not Scored</div></div></div><div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div><div class="dash-hint">' + met + ' of ' + items.length + ' assessed competencies at or above target (' + pct + '%)</div>' + compareHTML + prioritiesHTML + '</div>';
 }
 
 // ═════ PERSISTENCE BAR ═════
@@ -810,7 +923,7 @@ function renderPersistBar() {
   if (snapshots.length > 0) {
     snapHTML = '<div class="snapshot-list">';
     for (var i = 0; i < snapshots.length; i++) {
-      snapHTML += '<div class="snapshot-item"><span class="snap-name">' + esc(snapshots[i].name) + '</span><span class="snap-date">' + snapshots[i].date + '</span><button class="snap-btn" onclick="loadSnapshot(' + i + ')">Load</button><button class="snap-btn snap-del" onclick="deleteSnapshot(' + i + ')">Delete</button></div>';
+      snapHTML += '<div class="snapshot-item"><span class="snap-name">' + esc(snapshots[i].name) + '</span><span class="snap-date">' + (snapshots[i].date ? fmtDate(snapshots[i].date) : 'earlier round') + '</span><button class="snap-btn" onclick="loadSnapshot(' + i + ')">Load</button><button class="snap-btn snap-del" onclick="deleteSnapshot(' + i + ')">Delete</button></div>';
     }
     snapHTML += '</div>';
   }
@@ -834,6 +947,8 @@ function generatePlan() {
   var rows = "", gaps = [];
   var hasSup = managerMode && Object.keys(supScores).length > 0;
   var supHeader = hasSup ? '<th>Sup. Score</th><th>Sup. Gap</th>' : '';
+  var prevSnap = previousSnapshot(area, level);
+  var prevHeader = prevSnap ? '<th>Previous' + (prevSnap.date ? '<br><span style="font-weight:400">' + esc(fmtDate(prevSnap.date)) + '</span>' : '') + '</th>' : '';
   for (var i = 0; i < items.length; i++) {
     var item = items[i], c = COMPS[item.code];
     var myScore = selfScores[item.code];
@@ -856,7 +971,9 @@ function generatePlan() {
       }
       supCells = '<td>' + ssStr + '</td><td class="gap-cell ' + sgCls + '">' + sgStr + '</td>';
     }
-    rows += '<tr><td>' + item.code + '</td><td>' + esc(c.name) + '</td><td>' + item.min + '</td><td>' + scoreStr + '</td><td class="gap-cell ' + gapCls + '">' + gapStr + '</td>' + supCells + '</tr>';
+    var prevCell = "";
+    if (prevSnap) { var pv = prevSnap.selfScores[item.code]; prevCell = '<td>' + (pv !== undefined ? String(pv) : "\u2014") + '</td>'; }
+    rows += '<tr><td>' + item.code + '</td><td>' + esc(c.name) + '</td><td>' + item.min + '</td>' + prevCell + '<td>' + scoreStr + '</td><td class="gap-cell ' + gapCls + '">' + gapStr + '</td>' + supCells + '</tr>';
   }
   gaps.sort(function(a,b) { return b.gap - a.gap; });
   var devPlan = "";
@@ -888,7 +1005,7 @@ function generatePlan() {
   var staffName = document.getElementById("staffName") ? document.getElementById("staffName").value.trim() : "";
   var nameDisplay = staffName ? '<div style="font-size:1.05rem;font-weight:600;color:#1a1a1a;margin-bottom:2px">' + esc(staffName) + '</div>' : '';
   var scoredCount = items.filter(function(it) { return selfScores[it.code] !== undefined; }).length;
-  document.getElementById("printContent").innerHTML = '<button class="print-close" onclick="closePlan()">\u00d7</button><h2>PI + YPI Development Plan</h2>' + nameDisplay + '<div class="subtitle">' + areaData.label + ' \u2014 ' + LEVEL_NAMES[level] + ' &nbsp;|&nbsp; Generated ' + today + '</div><div class="print-section"><h3>Competency Scores (' + scoredCount + ' of ' + items.length + ' scored)</h3><table class="print-table"><thead><tr><th>Code</th><th>Competency</th><th>Target</th><th>My Score</th><th>Gap</th>' + supHeader + '</tr></thead><tbody>' + rows + '</tbody></table></div>' + devPlan + nextLevelSection + '<div class="print-actions"><button class="btn btn-primary" onclick="window.print()">Print / Save as PDF</button><button class="btn btn-secondary" onclick="closePlan()">Close</button></div>';
+  document.getElementById("printContent").innerHTML = '<button class="print-close" onclick="closePlan()">\u00d7</button><h2>PI + YPI Development Plan</h2>' + nameDisplay + '<div class="subtitle">' + areaData.label + ' \u2014 ' + LEVEL_NAMES[level] + ' &nbsp;|&nbsp; Generated ' + today + (startedAt ? ' &nbsp;|&nbsp; Assessment started ' + fmtDate(startedAt) : '') + '</div><div class="print-section"><h3>Competency Scores (' + scoredCount + ' of ' + items.length + ' scored)</h3><table class="print-table"><thead><tr><th>Code</th><th>Competency</th><th>Target</th>' + prevHeader + '<th>My Score</th><th>Gap</th>' + supHeader + '</tr></thead><tbody>' + rows + '</tbody></table></div>' + devPlan + nextLevelSection + '<div class="print-actions"><button class="btn btn-primary" onclick="window.print()">Print / Save as PDF</button><button class="btn btn-secondary" onclick="closePlan()">Close</button></div>';
   document.getElementById("printOverlay").classList.add("active");
 }
 function closePlan() { document.getElementById("printOverlay").classList.remove("active"); }
@@ -925,7 +1042,7 @@ function render() {
   var totalFunc = funcComps.length;
   var nextLvl = getNextLevel(level);
 
-  var actionHTML = '<div class="action-row"><button class="btn ' + (assessMode ? 'btn-primary active' : 'btn-secondary') + '" onclick="assessMode=!assessMode;saveState();render()">' + (assessMode ? 'Exit Self-Assessment' : 'Start Self-Assessment') + '</button>';
+  var actionHTML = '<div class="action-row"><button class="btn ' + (assessMode ? 'btn-primary active' : 'btn-secondary') + '" onclick="onAssessButton()">' + (assessMode ? 'Exit Self-Assessment' : 'Start Self-Assessment') + '</button>';
   actionHTML += '<button class="btn ' + (managerMode ? 'btn-primary active' : 'btn-secondary') + '" style="' + (managerMode ? 'background:#730A2D' : '') + '" onclick="managerMode=!managerMode;saveState();render()">' + (managerMode ? 'Exit Manager View' : 'Manager View') + '</button>';
   if (nextLvl) actionHTML += '<button class="btn ' + (showNextLevel ? 'btn-primary active' : 'btn-secondary') + '" onclick="showNextLevel=!showNextLevel;render()">' + (showNextLevel ? 'Hide Next Level' : 'Compare: ' + LEVEL_NAMES[nextLvl]) + '</button>';
   if ((assessMode || managerMode) && (Object.keys(selfScores).length > 0 || Object.keys(supScores).length > 0)) {
@@ -938,14 +1055,14 @@ function render() {
   var nextInfoHTML = "";
   if (showNextLevel && nextLvl) nextInfoHTML = '<div class="next-level-info" style="display:block">Showing what changes if you move to <strong>' + LEVEL_NAMES[nextLvl] + '</strong>. Look for the burgundy notes inside each competency card.</div>';
 
-  var dashHTML = assessMode ? renderDashboard(area, level) : "";
+  var dashHTML = assessMode ? renderAssessMeta() + renderDashboard(area, level) : "";
   var radarHTML = (assessMode || managerMode) ? renderRadar(area, level) : "";
   var persistHTML = (assessMode || managerMode) ? renderPersistBar() : "";
   var mgrHTML = renderManagerPanel();
 
   var searchHTML = '<div class="search-box"><span class="search-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></span><input type="text" id="searchInput" class="search-input" placeholder="Search competencies by name or code\u2026" oninput="filterComps()" value="' + esc(searchQuery) + '"></div>';
 
-  var html = '<div class="summary-bar"><span class="badge">' + areaData.label + '</span><span class="badge">' + LEVEL_NAMES[level] + '</span><span class="info">' + totalCore + ' core + ' + totalFunc + ' functional competencies apply to you</span></div>' + actionHTML + dashHTML + radarHTML + mgrHTML + persistHTML + nextInfoHTML + '<details class="rating-ref"><summary>Rating scale reference</summary><div class="scale"><span><strong>0</strong> Developing</span><span><strong>1</strong> Foundational</span><span><strong>2</strong> Proficient</span><span><strong>3</strong> Advanced</span></div></details>' + searchHTML + '<div class="section-label">Core Competencies \u2014 Required of All Staff</div>';
+  var html = '<div class="summary-bar"><span class="badge">' + areaData.label + '</span><span class="badge">' + LEVEL_NAMES[level] + '</span><span class="info">' + totalCore + ' core + ' + totalFunc + ' functional competencies apply to you</span></div>' + actionHTML + renderChoicePanel() + dashHTML + radarHTML + mgrHTML + persistHTML + nextInfoHTML + '<details class="rating-ref"><summary>Rating scale reference</summary><div class="scale"><span><strong>0</strong> Developing</span><span><strong>1</strong> Foundational</span><span><strong>2</strong> Proficient</span><span><strong>3</strong> Advanced</span></div></details>' + searchHTML + '<div class="section-label">Core Competencies \u2014 Required of All Staff</div>';
 
   for (var code in CORE_MINS) html += renderCard(code, CORE_MINS[code][level], level);
   html += '<div class="section-label">Functional Competencies \u2014 ' + areaData.label + '</div>';
